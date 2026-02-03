@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Roblox Style 3D Fighting</title>
+<style>
+  body { margin:0; overflow:hidden; background:#111; color:white; font-family:sans-serif; }
+  #ui { position:absolute; top:10px; left:10px; background:#0008; padding:10px; border-radius:6px; }
+  .cd { color:#888; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <b>Controls</b><br>
+  WASD = Move<br>
+  Left Click = Basic Attack<br>
+  1–4 = Special Moves (5s cooldown)<br>
+  R = Reset Dummy HP<br>
+  <div id="hp">Dummy HP: 100</div>
+  <div id="cooldowns"></div>
+</div>
+
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script>
+// ------------------ SCENE SETUP ------------------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x202020);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+camera.position.set(0,6,12);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff,0.4));
+const light = new THREE.DirectionalLight(0xffffff,1);
+light.position.set(5,10,7);
+scene.add(light);
+
+// Ground
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(40,40),
+  new THREE.MeshPhongMaterial({color:0x303030})
+);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+// ------------------ CHARACTER BUILDER ------------------
+function limb(w,h,d,color){
+  return new THREE.Mesh(
+    new THREE.BoxGeometry(w,h,d),
+    new THREE.MeshPhongMaterial({color})
+  );
+}
+
+function makeCharacter(color){
+  const g = new THREE.Group();
+
+  const head = limb(1,1,1,color); head.position.set(0,2.5,0);
+  const torso = limb(1.5,2,1,color); torso.position.set(0,1.2,0);
+
+  const armL = limb(0.6,1.6,0.6,color); armL.position.set(-1.1,1.6,0);
+  const armR = limb(0.6,1.6,0.6,color); armR.position.set(1.1,1.6,0);
+
+  const legL = limb(0.7,1.8,0.7,color); legL.position.set(-0.45,0,0);
+  const legR = limb(0.7,1.8,0.7,color); legR.position.set(0.45,0,0);
+
+  g.add(head, torso, armL, armR, legL, legR);
+
+  return { group:g, head, torso, armL, armR, legL, legR };
+}
+
+// ------------------ PLAYER & DUMMY ------------------
+const colors = [0x00aaff,0xffaa00,0x00ff88,0xff00aa,0xaa00ff];
+let charIndex = 0;
+
+let player = makeCharacter(colors[charIndex]);
+player.group.position.set(0,0,0);
+scene.add(player.group);
+
+let dummy = makeCharacter(0xcccccc);
+dummy.group.position.set(5,0,0);
+scene.add(dummy.group);
+
+let dummyHP = 100;
+let dummyStunned = false;
+const hpLabel = document.getElementById("hp");
+
+// ------------------ MOVEMENT ------------------
+const keys = {};
+window.addEventListener("keydown", e=> keys[e.key.toLowerCase()] = true);
+window.addEventListener("keyup", e=> keys[e.key.toLowerCase()] = false);
+
+function movePlayer(){
+  const speed = 0.12;
+  let moved = false;
+
+  let dir = new THREE.Vector3();
+
+  if(keys["w"]) { dir.z -= 1; moved = true; }
+  if(keys["s"]) { dir.z += 1; moved = true; }
+  if(keys["a"]) { dir.x -= 1; moved = true; }
+  if(keys["d"]) { dir.x += 1; moved = true; }
+
+  if(moved){
+    dir.normalize();
+
+    player.group.position.x += dir.x * speed;
+    player.group.position.z += dir.z * speed;
+
+    player.group.lookAt(
+      player.group.position.x + dir.x,
+      player.group.position.y,
+      player.group.position.z + dir.z
+    );
+
+    walkAnim = true;
+  } else {
+    walkAnim = false;
+  }
+}
+
+// ------------------ CAMERA FOLLOW ------------------
+function updateCamera(){
+  const target = player.group.position;
+  camera.position.lerp(new THREE.Vector3(
+    target.x + 6,
+    target.y + 6,
+    target.z + 10
+  ), 0.1);
+  camera.lookAt(target);
+}
+
+// ------------------ ATTACK SYSTEM ------------------
+let anim = null;
+let animTime = 0;
+let walkAnim = false;
+
+function inRange(){
+  return player.group.position.distanceTo(dummy.group.position) < 4;
+}
+
+function damageDummy(amount){
+  dummyHP = Math.max(0, dummyHP - amount);
+  hpLabel.textContent = "Dummy HP: " + dummyHP;
+}
+
+// BASIC ATTACK (punch)
+function basicAttack(){
+  if(!inRange()) return;
+  anim = "basic";
+  animTime = 0;
+  damageDummy(5);
+}
+
+// SPECIAL COOLDOWNS
+const cooldowns = [0,0,0,0];
+const cdUI = document.getElementById("cooldowns");
+
+function updateCooldowns(){
+  let html = "";
+  for(let i=0;i<4;i++){
+    if(cooldowns[i] > 0){
+      html += `Skill ${i+1}: <span class="cd">${cooldowns[i].toFixed(1)}s</span><br>`;
+    }
+  }
+  cdUI.innerHTML = html;
+}
+
+function specialMove(n){
+  if(cooldowns[n-1] > 0) return;
+  if(!inRange()) return;
+
+  cooldowns[n-1] = 5;
+
+  anim = "special"+n;
+  animTime = 0;
+
+  // Damage
+  if(n===1) damageDummy(15);
+  if(n===2) damageDummy(20);
+  if(n===3) damageDummy(25);
+  if(n===4) damageDummy(30);
+}
+
+// ------------------ INPUT ------------------
+window.addEventListener("mousedown", e=>{
+  if(e.button===0) basicAttack();
+});
+
+window.addEventListener("keydown", e=>{
+  if(e.key==="1") specialMove(1);
+  if(e.key==="2") specialMove(2);
+  if(e.key==="3") specialMove(3);
+  if(e.key==="4") specialMove(4);
+
+  if(e.key==="r"){
+    dummyHP = 100;
+    dummyStunned = false;
+    hpLabel.textContent = "Dummy HP: 100";
+  }
+});
+
+// ------------------ ANIMATION LOOP ------------------
+function animate(){
+  requestAnimationFrame(animate);
+
+  movePlayer();
+  updateCamera();
+
+  // Cooldowns tick down
+  for(let i=0;i<4;i++){
+    if(cooldowns[i] > 0) cooldowns[i] -= 0.016;
+    if(cooldowns[i] < 0) cooldowns[i] = 0;
+  }
+  updateCooldowns();
+
+  // WALK ANIMATION (arms + legs)
+  if(walkAnim){
+    const t = Date.now()*0.01;
+    player.legL.rotation.x = Math.sin(t)*0.6;
+    player.legR.rotation.x = Math.sin(t+Math.PI)*0.6;
+    player.armL.rotation.x = Math.sin(t+Math.PI)*0.4;
+    player.armR.rotation.x = Math.sin(t)*0.4;
+  } else {
+    player.legL.rotation.x = 0;
+    player.legR.rotation.x = 0;
+    player.armL.rotation.x = 0;
+    player.armR.rotation.x = 0;
+  }
+
+  // ATTACK ANIMATIONS
+  if(anim){
+    animTime += 0.1;
+
+    // BASIC PUNCH
+    if(anim==="basic"){
+      player.armR.rotation.x = -Math.sin(animTime*10)*1.2;
+      if(animTime>0.3){
+        player.armR.rotation.x = 0;
+        anim = null;
+      }
+    }
+
+    // SKILL 1: STRONG PUNCH (knockback)
+    if(anim==="special1"){
+      player.armR.rotation.x = -Math.sin(animTime*8)*1.5;
+      dummy.group.position.x += 0.3; // knockback
+      if(animTime>0.4){
+        player.armR.rotation.x = 0;
+        anim = null;
+      }
+    }
+
+    // SKILL 2: DROPKICK (player falls, dummy pushed)
+    if(anim==="special2"){
+      player.group.position.y = Math.sin(animTime*5)*1.2;
+      dummy.group.position.x += 0.25; // push dummy
+      if(animTime>0.5){
+        player.group.position.y = 0;
+        anim = null;
+      }
+    }
+
+    // SKILL 3: UPPERCUT (launch dummy)
+    if(anim==="special3"){
+      player.armR.rotation.x = -1 + Math.sin(animTime*10)*1.5;
+      dummy.group.position.y += 0.4; // launch
+      if(animTime>0.4){
+        player.armR.rotation.x = 0;
+        anim = null;
+      }
+    }
+
+    // SKILL 4: BODYSLAM (dummy stunned)
+    if(anim==="special4"){
+      dummyStunned = true;
+      player.group.position.y = Math.sin(animTime*4)*2;
+      if(animTime>0.6){
+        player.group.position.y = 0;
+        dummyStunned = false;
+        anim = null;
+      }
+    }
+  }
+
+  renderer.render(scene,camera);
+}
+animate();
+
+</script>
+</body>
+</html>
